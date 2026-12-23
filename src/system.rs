@@ -22,7 +22,7 @@ struct Stats { all: AtomicU64, apple: AtomicU64, pods: AtomicU64, short: AtomicU
 
 pub struct Scanner {
     w: Option<BluetoothLEAdvertisementWatcher>, on: Arc<dyn Fn(u64, i16, Vec<u8>) + Send + Sync>,
-    stats: Arc<Stats>, active: bool, since: Instant, seen_at_start: u64, restarts: u32,
+    stats: Arc<Stats>, active: bool, fast: bool, since: Instant, seen_at_start: u64, restarts: u32,
 }
 
 /// What the scanner is able to hear, so the window can name the actual problem.
@@ -30,8 +30,8 @@ pub struct Scanner {
 pub enum Hearing { Starting, Failed, Nothing, NoPods, Pods }
 
 impl Scanner {
-    pub fn new(on: impl Fn(u64, i16, Vec<u8>) + Send + Sync + 'static) -> Scanner {
-        let mut s = Scanner { w: None, on: Arc::new(on), stats: Arc::default(), active: true, since: Instant::now(), seen_at_start: 0, restarts: 0 };
+    pub fn new(fast: bool, on: impl Fn(u64, i16, Vec<u8>) + Send + Sync + 'static) -> Scanner {
+        let mut s = Scanner { w: None, on: Arc::new(on), stats: Arc::default(), active: get_flag("ActiveScan", true), fast, since: Instant::now(), seen_at_start: 0, restarts: 0 };
         s.restart();
         s
     }
@@ -40,6 +40,8 @@ impl Scanner {
     fn build(&self) -> Result<BluetoothLEAdvertisementWatcher> {
         let w = BluetoothLEAdvertisementWatcher::new()?;
         w.SetScanningMode(if self.active { BluetoothLEScanningMode::Active } else { BluetoothLEScanningMode::Passive })?;
+        // Listen almost constantly instead of in short slices. Newer Windows 11 only; ignored elsewhere.
+        if self.fast { let _ = BluetoothLEAdvertisementScanParameters::LowLatency().and_then(|p| w.SetScanParameters(&p)); }
         let (on, st) = (self.on.clone(), self.stats.clone());
         w.Received(&TypedEventHandler::new(move |_, a: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
             let a = a.ok()?;
@@ -82,9 +84,12 @@ impl Scanner {
         if !self.running() && self.since.elapsed() > Duration::from_secs(4) { self.restarts += 1; self.restart(); }
         else if self.since.elapsed() > Duration::from_secs(25) {
             if quiet { self.active = !self.active; self.restarts += 1; self.restart(); }
-            else { self.since = Instant::now(); self.seen_at_start = self.stats.pods.load(Relaxed); }
+            else {
+                if get_flag("ActiveScan", true) != self.active { set_flag("ActiveScan", self.active); } // start with what works next time
+                self.since = Instant::now(); self.seen_at_start = self.stats.pods.load(Relaxed); }
         }
     }
+    pub fn set_fast(&mut self, on: bool) { self.fast = on; self.restart(); }
     pub fn running(&self) -> bool { self.w.as_ref().is_some_and(|w| w.Status() == Ok(BluetoothLEAdvertisementWatcherStatus::Started)) }
     pub fn hearing(&self) -> Hearing {
         if self.stats.pods.load(Relaxed) > 0 { Hearing::Pods }
@@ -93,8 +98,9 @@ impl Scanner {
         else if self.running() { Hearing::Nothing } else { Hearing::Failed }
     }
     pub fn report(&self) -> String {
-        format!("scan running {}, {} mode, {} restarts, last error: {:?}\r\nheard: {} broadcasts, {} from Apple devices, {} with AirPods battery, {} encrypted AirPods type",
-            self.running(), if self.active { "active" } else { "passive" }, self.restarts, self.stats.last_error.lock().unwrap(),
+        format!("scan running {}, {} mode, fast {} (window/interval {}), {} restarts, last error: {:?}\r\nheard: {} broadcasts, {} from Apple devices, {} with AirPods battery, {} encrypted AirPods type",
+            self.running(), if self.active { "active" } else { "passive" }, self.fast,
+            self.w.as_ref().and_then(|w| w.ScanParameters().ok()).map_or("n/a".into(), |p| format!("{}/{}", p.ScanWindow().unwrap_or(0), p.ScanInterval().unwrap_or(0))), self.restarts, self.stats.last_error.lock().unwrap(),
             self.stats.all.load(Relaxed), self.stats.apple.load(Relaxed), self.stats.pods.load(Relaxed), self.stats.short.load(Relaxed))
     }
 }
@@ -307,6 +313,17 @@ pub fn get_flag(name: &str, default: bool) -> bool { read_dword(KEY, name).map_o
 pub fn set_flag(name: &str, on: bool) {
     let v = on as u32;
     unsafe { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(KEY), &HSTRING::from(name), REG_DWORD.0, Some(&v as *const _ as _), 4); }
+}
+/// Last known case battery, kept so it is still shown after a restart.
+pub fn load_case(mac: u64) -> Option<(u8, u64)> {
+    let v = read_dword(KEY, &format!("Case{mac:012x}"))?;
+    let t = read_dword(KEY, &format!("CaseTime{mac:012x}"))?;
+    (v <= 100).then_some((v as u8, t as u64 * 1000))
+}
+pub fn save_case(mac: u64, percent: u8, at_ms: u64) {
+    for (n, v) in [(format!("Case{mac:012x}"), percent as u32), (format!("CaseTime{mac:012x}"), (at_ms / 1000) as u32)] {
+        unsafe { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(KEY), &HSTRING::from(n), REG_DWORD.0, Some(&v as *const _ as _), 4); }
+    }
 }
 pub fn light_theme() -> bool { read_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == Some(1) }
 pub fn light_taskbar() -> bool { read_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme") == Some(1) }

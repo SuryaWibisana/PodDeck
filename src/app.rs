@@ -34,7 +34,7 @@ struct App {
     scanner: Option<Scanner>, adapter: String,
     dev: Sender<Cmd>, media: Sender<Media>,
     busy: Option<bool>, error: Option<String>,
-    ear_pause: bool, case_popup: bool, low_warn: bool, autostart: bool,
+    ear_pause: bool, fast_ear: bool, case_saved: Option<u8>, case_popup: bool, low_warn: bool, autostart: bool,
     hover: Option<Hit>, focus: Option<Hit>, copied_at: Option<u64>,
     log: VecDeque<String>, demo: bool, icon: HICON, tip: String,
     light: bool, taskbar_msg: u32, upd: State, upd_tx: Sender<Ask>, short_log: u32,
@@ -53,7 +53,7 @@ fn with(f: impl FnOnce(&mut App) -> Vec<Do>) {
 fn peek<T>(f: impl FnOnce(&App) -> T) -> Option<T> { APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(f))) }
 
 impl App {
-    fn now(&self) -> u64 { self.start.elapsed().as_millis() as u64 + 100_000 }
+    fn now(&self) -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
     fn say(&mut self, s: String) {
         if self.log.len() >= 60 { self.log.pop_front(); }
         self.log.push_back(format!("{:>7.1}s {s}", self.start.elapsed().as_secs_f32()));
@@ -104,8 +104,8 @@ impl App {
             status, connected, error, button: button.into(), button_on: self.busy.is_none() && self.have_snap,
             model, left: ad.left, right: ad.right, case_charging: ad.case_charging,
             rl: t.left, rr: t.right, rc: t.case, fresh, now, footer,
-            toggles: [self.ear_pause, self.case_popup, self.low_warn, self.autostart],
-            hover: self.hover, focus: self.focus, copied: self.copied_at.is_some_and(|c| now - c < 2500),
+            toggles: [self.ear_pause, self.fast_ear, self.case_popup, self.low_warn, self.autostart],
+            hover: self.hover, focus: self.focus, copied: self.copied_at.is_some_and(|c| now.saturating_sub(c) < 2500),
             version: format!("Version {}", update::CURRENT),
             update: match &self.upd {
                 State::Idle => "Check for updates".into(), State::Checking => "Checking...".into(),
@@ -145,6 +145,9 @@ impl App {
                 _ => {}
             }
         }
+        if let (Some(c), Some(d)) = (ad.case, self.device()) {
+            if self.case_saved != Some(c) { sys::save_case(d.mac, c, now); self.case_saved = Some(c); }
+        }
         out
     }
     fn on_report(&mut self, rep: Report) -> Vec<Do> {
@@ -158,6 +161,12 @@ impl App {
                 self.snap = s; self.have_snap = true;
                 let is = self.device().cloned();
                 if was.as_ref().map(|d| d.mac) != is.as_ref().map(|d| d.mac) && !first { self.tracker.reset(); }
+                if was.as_ref().map(|d| d.mac) != is.as_ref().map(|d| d.mac) {
+                    self.case_saved = None;
+                    if let Some((p, at)) = is.as_ref().and_then(|d| sys::load_case(d.mac)) {
+                        self.tracker.case = crate::tracker::Reading { battery: Some(p), at };
+                    }
+                }
                 let (a, b) = (was.is_some_and(|d| d.connected), is.as_ref().is_some_and(|d| d.connected));
                 if a != b {
                     self.error = None;
@@ -196,6 +205,10 @@ impl App {
                 }
             }
             Hit::EarPause => { self.ear_pause ^= true; sys::set_flag("EarPause", self.ear_pause); }
+            Hit::FastEar => {
+                self.fast_ear ^= true; sys::set_flag("FastEar", self.fast_ear);
+                if let Some(s) = &mut self.scanner { s.set_fast(self.fast_ear); }
+            }
             Hit::CasePopup => { self.case_popup ^= true; sys::set_flag("CasePopup", self.case_popup); }
             Hit::LowWarn => { self.low_warn ^= true; sys::set_flag("LowWarn", self.low_warn); }
             Hit::Autostart => { sys::set_autostart(!self.autostart); self.autostart = sys::autostart(); }
@@ -480,7 +493,7 @@ pub fn main() -> Result<()> {
         // Worker threads hand results to the window as boxed messages.
         let raw = hwnd.0 as isize;
         let post = move |msg: u32, p: *mut core::ffi::c_void| PostMessageW(Some(HWND(raw as _)), msg, WPARAM(0), LPARAM(p as isize)).is_ok();
-        let scanner = (!demo).then(|| Scanner::new(move |a, s, d| {
+        let scanner = (!demo).then(|| Scanner::new(sys::get_flag("FastEar", true), move |a, s, d| {
             let b = Box::into_raw(Box::new((a, s, d)));
             if !post(WM_BLE, b as _) { drop(Box::from_raw(b)); }
         }));
@@ -488,7 +501,7 @@ pub fn main() -> Result<()> {
         APP.with(|a| *a.borrow_mut() = Some(App {
             hwnd, pop, start: Instant::now(), tracker: Tracker::default(), snap: Snapshot::default(), have_snap: false,
             scanner, adapter: String::new(), dev: std::sync::mpsc::channel().0, media: sys::media_thread(), busy: None, error: None,
-            ear_pause: sys::get_flag("EarPause", true), case_popup: sys::get_flag("CasePopup", true), low_warn: sys::get_flag("LowWarn", true),
+            ear_pause: sys::get_flag("EarPause", true), fast_ear: sys::get_flag("FastEar", true), case_saved: None, case_popup: sys::get_flag("CasePopup", true), low_warn: sys::get_flag("LowWarn", true),
             autostart: sys::autostart(), hover: None, focus: None, copied_at: None, log: VecDeque::new(), demo,
             icon: HICON::default(), tip: String::new(), light, taskbar_msg: RegisterWindowMessageW(w!("TaskbarCreated")),
             upd: State::Idle, short_log: 0, upd_tx: std::sync::mpsc::channel().0,

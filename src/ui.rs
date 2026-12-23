@@ -4,7 +4,7 @@ use crate::proto::{self, Bud};
 use crate::tracker::Reading;
 
 pub const W: f32 = 400.;
-pub const H: f32 = 572.;
+pub const H: f32 = 616.;
 pub const POP_W: f32 = 356.;
 pub const POP_H: f32 = 172.;
 
@@ -15,8 +15,8 @@ pub fn theme(light: bool) -> Theme {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Connect, EarPause, CasePopup, LowWarn, Autostart, Diagnostics, Update }
-pub const ORDER: [Hit; 7] = [Hit::Connect, Hit::EarPause, Hit::CasePopup, Hit::LowWarn, Hit::Autostart, Hit::Diagnostics, Hit::Update];
+pub enum Hit { Connect, EarPause, FastEar, CasePopup, LowWarn, Autostart, Diagnostics, Update }
+pub const ORDER: [Hit; 8] = [Hit::Connect, Hit::EarPause, Hit::FastEar, Hit::CasePopup, Hit::LowWarn, Hit::Autostart, Hit::Diagnostics, Hit::Update];
 
 const BUTTON: Rect = r(20., 262., 360., 42.);
 const ROW_Y: f32 = 322.;
@@ -25,11 +25,12 @@ pub fn hit_rect(h: Hit) -> Rect {
     match h {
         Hit::Connect => BUTTON,
         Hit::EarPause => r(20., ROW_Y, 360., ROW_H),
-        Hit::CasePopup => r(20., ROW_Y + ROW_H, 360., ROW_H),
-        Hit::LowWarn => r(20., ROW_Y + 2. * ROW_H, 360., ROW_H),
-        Hit::Autostart => r(20., ROW_Y + 3. * ROW_H, 360., ROW_H),
-        Hit::Diagnostics => r(262., 506., 118., 26.),
-        Hit::Update => r(120., 534., 260., 26.),
+        Hit::FastEar => r(20., ROW_Y + ROW_H, 360., ROW_H),
+        Hit::CasePopup => r(20., ROW_Y + 2. * ROW_H, 360., ROW_H),
+        Hit::LowWarn => r(20., ROW_Y + 3. * ROW_H, 360., ROW_H),
+        Hit::Autostart => r(20., ROW_Y + 4. * ROW_H, 360., ROW_H),
+        Hit::Diagnostics => r(262., 550., 118., 26.),
+        Hit::Update => r(120., 578., 260., 26.),
     }
 }
 
@@ -41,13 +42,13 @@ pub struct View {
     pub model: u16, pub left: Bud, pub right: Bud, pub case_charging: bool,
     pub rl: Reading, pub rr: Reading, pub rc: Reading,
     pub fresh: bool, pub now: u64, pub footer: String,
-    pub toggles: [bool; 4],
+    pub toggles: [bool; 5],
     pub hover: Option<Hit>, pub focus: Option<Hit>, pub copied: bool, pub version: String, pub update: String, pub update_link: bool,
 }
 
 pub fn ago(ms: u64) -> String {
     let s = ms / 1000;
-    if s < 60 { "just now".into() } else if s < 3600 { format!("{} min ago", s / 60) } else { format!("{} h ago", s / 3600) }
+    if s < 60 { "just now".into() } else if s < 3600 { format!("{} min ago", s / 60) } else if s < 172_800 { format!("{} h ago", s / 3600) } else { format!("{} days ago", s / 86400) }
 }
 
 fn gauge(c: &Canvas, t: &Theme, x: f32, y: f32, d: f32, val: Option<u8>, charging: bool, live: bool) {
@@ -71,7 +72,7 @@ fn bud_status(b: &Bud, fresh: bool, rd: &Reading, now: u64) -> String {
     if b.in_ear { "In ear" } else if b.charging { "Charging" } else if b.in_case { "In case" } else { "Out" }.into()
 }
 fn case_status(v: &View) -> String {
-    if v.rc.battery.is_none() { return "Open the lid".into(); }
+    if v.rc.battery.is_none() { return "Needs a bud in it".into(); }
     let age = v.now.saturating_sub(v.rc.at);
     if age > 60_000 { ago(age) } else if v.case_charging { "Charging".into() } else { "Not charging".into() }
 }
@@ -113,7 +114,7 @@ pub fn window(c: &Canvas, t: &Theme, v: &View) {
     if hov(Hit::Connect) && v.button_on { c.round(BUTTON, 8., if filled { 0x22FFFFFF } else { t.line }); }
     c.text(&v.button, BUTTON, 14.5, true, Align::Center, fg);
 
-    let labels = ["Pause when I take an earbud out", "Show pop-up when the case opens", "Warn me at 20% battery", "Start with Windows"];
+    let labels = ["Pause when I take an earbud out", "Faster detection (listens constantly)", "Show pop-up when the case opens", "Warn me at 20% battery", "Start with Windows"];
     for (i, l) in labels.iter().enumerate() {
         let h = ORDER[i + 1];
         let q = hit_rect(h);
@@ -126,11 +127,11 @@ pub fn window(c: &Canvas, t: &Theme, v: &View) {
         c.round(r(if on { s.x + 23. } else { s.x + 3. }, s.y + 3., 16., 16.), 8., if on { t.on_accent } else { t.dim });
     }
 
-    c.text(&v.footer, r(20., 506., 240., 26.), 12., false, Align::Left, t.dim);
+    c.text(&v.footer, r(20., 550., 240., 26.), 12., false, Align::Left, t.dim);
     let d = hit_rect(Hit::Diagnostics);
     c.text(if v.copied { "Copied" } else { "Copy diagnostics" }, d, 12., false, Align::Right, if hov(Hit::Diagnostics) { t.text } else { t.accent });
 
-    c.text(&v.version, r(20., 534., 100., 26.), 12., false, Align::Left, t.dim);
+    c.text(&v.version, r(20., 578., 100., 26.), 12., false, Align::Left, t.dim);
     c.text(&v.update, hit_rect(Hit::Update), 12., false, Align::Right, if !v.update_link { t.dim } else if hov(Hit::Update) { t.text } else { t.accent });
 
     if let Some(f) = v.focus {

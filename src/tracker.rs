@@ -21,14 +21,12 @@ pub struct Tracker {
     pub right: Reading,
     pub case: Reading,
     ears: Option<u8>,
-    pending: Option<(u8, u64)>,
     lid: bool,
     lid_popup_at: Option<u64>,
     warned: [bool; 2],
 }
 
 const FORGET: u64 = 15_000;
-const EAR_DEBOUNCE: u64 = 350;
 
 impl Tracker {
     pub fn reset(&mut self) { *self = Self::default(); }
@@ -65,23 +63,18 @@ impl Tracker {
         }
 
         let open = a.lid_open == Some(true);
-        if open && (!self.lid || !was_known) && self.lid_popup_at.map_or(true, |t| now - t > 8_000) {
+        if open && (!self.lid || !was_known) && self.lid_popup_at.map_or(true, |t| now.saturating_sub(t) > 8_000) {
             self.lid_popup_at = Some(now);
             ev.push(Event::LidOpened);
         }
         if a.lid_open.is_some() || !was_known { self.lid = open; }
 
         let n = a.left.in_ear as u8 + a.right.in_ear as u8;
-        if !connected || !was_known { self.ears = Some(n); self.pending = None; }
-        else if Some(n) == self.ears { self.pending = None; }
-        else {
-            match self.pending {
-                Some((p, t)) if p == n => if now - t >= EAR_DEBOUNCE {
-                    ev.push(if n < self.ears.unwrap_or(0) { Event::EarOut } else { Event::EarIn });
-                    self.ears = Some(n); self.pending = None;
-                },
-                _ => self.pending = Some((n, now)),
-            }
+        if !connected || !was_known { self.ears = Some(n); }
+        else if let Some(old) = self.ears.filter(|o| *o != n) {
+            // Broadcasts can be seconds apart, so act on the first one instead of waiting for a second.
+            ev.push(if n < old { Event::EarOut } else { Event::EarIn });
+            self.ears = Some(n);
         }
 
         for (i, (name, b)) in [("Left", a.left), ("Right", a.right)].into_iter().enumerate() {
@@ -104,15 +97,17 @@ mod tests {
         Advert { model: 0x2014, left: Bud { battery: Some(l), in_ear: le, ..Default::default() },
             right: Bud { battery: Some(r), in_ear: re, ..Default::default() }, ..Default::default() }
     }
-    #[test] fn ear_out_then_in_is_debounced() {
+    #[test] fn ear_changes_act_on_first_broadcast() {
         let mut t = Tracker::default();
         assert!(t.feed(1000, 1, -50, ad(80, 80, true, true), true).is_empty());
-        assert!(t.feed(1200, 1, -50, ad(80, 80, true, false), true).is_empty());
-        assert_eq!(t.feed(1600, 1, -50, ad(80, 80, true, false), true), vec![Event::EarOut]);
-        assert!(t.feed(1800, 1, -50, ad(80, 80, true, true), true).is_empty());
-        assert!(t.feed(1900, 1, -50, ad(80, 80, true, false), true).is_empty()); // blip ignored
-        t.feed(2000, 1, -50, ad(80, 80, true, true), true);
-        assert_eq!(t.feed(2400, 1, -50, ad(80, 80, true, true), true), vec![Event::EarIn]);
+        assert_eq!(t.feed(2200, 1, -50, ad(80, 80, true, false), true), vec![Event::EarOut]);
+        assert!(t.feed(3000, 1, -50, ad(80, 80, true, false), true).is_empty());
+        assert_eq!(t.feed(4000, 1, -50, ad(80, 80, true, true), true), vec![Event::EarIn]);
+    }
+    #[test] fn reads_a_real_airpods_pro_3_packet() {
+        let a = crate::proto::parse(&[0x07, 0x19, 0x01, 0x27, 0x20, 0x0b, 0x77, 0x8f, 0x12]).unwrap();
+        assert_eq!((a.model, a.left.battery, a.right.battery, a.case), (0x2027, Some(70), Some(70), None));
+        assert!(a.left.in_ear && a.right.in_ear);
     }
     #[test] fn no_ear_events_when_not_on_this_pc() {
         let mut t = Tracker::default();

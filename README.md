@@ -13,7 +13,7 @@ To publish one, raise `version` in `Cargo.toml` and push to `main`.
 
 ## Limits
 - Battery moves in 10% steps: that is all AirPods broadcast openly.
-- The case only reports its battery while an earbud is in it or the lid is open. Older readings are greyed out with their age.
+- The case only reports its battery while an earbud is inside and the lid is open. Older readings are greyed out with their age.
 - Noise control (ANC, Transparency) needs a kernel driver on Windows and is not included.
 - If someone next to you has the same model, their battery can be picked up by mistake. The strongest signal wins.
 
