@@ -37,7 +37,7 @@ struct App {
     ear_pause: bool, case_popup: bool, low_warn: bool, autostart: bool,
     hover: Option<Hit>, focus: Option<Hit>, copied_at: Option<u64>,
     log: VecDeque<String>, demo: bool, icon: HICON, tip: String,
-    light: bool, taskbar_msg: u32, upd: State, upd_tx: Sender<Ask>,
+    light: bool, taskbar_msg: u32, upd: State, upd_tx: Sender<Ask>, short_log: u32,
 }
 
 // Work that sends window messages is queued and run after the App borrow ends, so a message that
@@ -94,7 +94,7 @@ impl App {
             else if t.advert.is_none() { match self.scanner.as_ref().map(|s| s.hearing()) {
                 Some(Hearing::Failed) => "Bluetooth scan won't start on this PC",
                 Some(Hearing::Nothing) => "Scan is on but hears no devices",
-                Some(Hearing::NoPods) => "Hears other devices, not your AirPods",
+                Some(Hearing::NoPods) => "No battery signal from AirPods yet",
                 Some(Hearing::Pods) => "Hears AirPods, but can't match yours",
                 _ => "Listening for your AirPods",
             }.into() }
@@ -118,7 +118,11 @@ impl App {
     fn lowest(&self) -> Option<u8> { [self.tracker.left.battery, self.tracker.right.battery].into_iter().flatten().min() }
 
     fn on_packet(&mut self, addr: u64, rssi: i16, raw: &[u8]) -> Vec<Do> {
-        let Some(ad) = proto::parse(raw) else { self.say(format!("unreadable, rssi {rssi} {:02x?}", &raw[..raw.len().min(9)])); return vec![] };
+        let Some(ad) = proto::parse(raw) else {
+            self.short_log += 1;
+            if self.short_log <= 15 { self.say(format!("no battery inside, rssi {rssi} {raw:02x?}")); }
+            return vec![];
+        };
         let ok = self.accepts(ad.model);
         // Bytes after the first nine are encrypted and identify the owner, so they are never logged.
         let line = format!("rssi {rssi} {:02x?} {}", &raw[..raw.len().min(9)], if ok { "used" } else { "other model" });
@@ -205,7 +209,7 @@ impl App {
         vec![Do::Tray, Do::Paint]
     }
     fn diagnostics(&self) -> String {
-        let mut s = format!("PodDeck {}\r\n{}\r\n{}\r\nsignal in use: {:?}\r\n", env!("CARGO_PKG_VERSION"), self.adapter,
+        let mut s = format!("PodDeck {}, running {} s\r\n{}\r\n{}\r\nsignal in use: {:?}\r\n", env!("CARGO_PKG_VERSION"), self.start.elapsed().as_secs(), self.adapter,
             self.scanner.as_ref().map(|s| s.report()).unwrap_or_default(), self.tracker.advert);
         for l in &self.log { s.push_str(l); s.push_str("\r\n"); }
         s
@@ -487,7 +491,7 @@ pub fn main() -> Result<()> {
             ear_pause: sys::get_flag("EarPause", true), case_popup: sys::get_flag("CasePopup", true), low_warn: sys::get_flag("LowWarn", true),
             autostart: sys::autostart(), hover: None, focus: None, copied_at: None, log: VecDeque::new(), demo,
             icon: HICON::default(), tip: String::new(), light, taskbar_msg: RegisterWindowMessageW(w!("TaskbarCreated")),
-            upd: State::Idle, upd_tx: std::sync::mpsc::channel().0,
+            upd: State::Idle, short_log: 0, upd_tx: std::sync::mpsc::channel().0,
         }));
         style_titlebar(hwnd, light);
         if demo {

@@ -18,7 +18,7 @@ use windows::Win32::System::Registry::*;
 // ---------- Bluetooth LE scanning ----------
 
 #[derive(Default)]
-struct Stats { all: AtomicU64, apple: AtomicU64, pods: AtomicU64, last_error: Mutex<String> }
+struct Stats { all: AtomicU64, apple: AtomicU64, pods: AtomicU64, short: AtomicU64, last_error: Mutex<String> }
 
 pub struct Scanner {
     w: Option<BluetoothLEAdvertisementWatcher>, on: Arc<dyn Fn(u64, i16, Vec<u8>) + Send + Sync>,
@@ -52,6 +52,7 @@ impl Scanner {
                 let mut v = vec![0u8; buf.Length()? as usize];
                 rd.ReadBytes(&mut v)?;
                 if let Some(p) = proto::find(&v) {
+                    if !proto::has_battery(p) { st.short.fetch_add(1, Relaxed); on(0, a.RawSignalStrengthInDBm()?, p[..p.len().min(3)].to_vec()); continue; }
                     st.pods.fetch_add(1, Relaxed);
                     on(a.BluetoothAddress()?, a.RawSignalStrengthInDBm()?, p.to_vec());
                 }
@@ -79,7 +80,7 @@ impl Scanner {
     pub fn ensure_running(&mut self) {
         let quiet = self.stats.pods.load(Relaxed) == self.seen_at_start;
         if !self.running() && self.since.elapsed() > Duration::from_secs(4) { self.restarts += 1; self.restart(); }
-        else if self.since.elapsed() > Duration::from_secs(20) {
+        else if self.since.elapsed() > Duration::from_secs(25) {
             if quiet { self.active = !self.active; self.restarts += 1; self.restart(); }
             else { self.since = Instant::now(); self.seen_at_start = self.stats.pods.load(Relaxed); }
         }
@@ -92,9 +93,9 @@ impl Scanner {
         else if self.running() { Hearing::Nothing } else { Hearing::Failed }
     }
     pub fn report(&self) -> String {
-        format!("scan running {}, {} mode, {} restarts, last error: {:?}\r\nheard: {} broadcasts, {} from Apple devices, {} AirPods type",
+        format!("scan running {}, {} mode, {} restarts, last error: {:?}\r\nheard: {} broadcasts, {} from Apple devices, {} with AirPods battery, {} encrypted AirPods type",
             self.running(), if self.active { "active" } else { "passive" }, self.restarts, self.stats.last_error.lock().unwrap(),
-            self.stats.all.load(Relaxed), self.stats.apple.load(Relaxed), self.stats.pods.load(Relaxed))
+            self.stats.all.load(Relaxed), self.stats.apple.load(Relaxed), self.stats.pods.load(Relaxed), self.stats.short.load(Relaxed))
     }
 }
 

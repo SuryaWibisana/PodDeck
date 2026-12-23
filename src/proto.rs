@@ -47,6 +47,10 @@ pub fn find(mut d: &[u8]) -> Option<&[u8]> {
     None
 }
 
+/// True for the long, already-paired form that carries battery. Type 0x07 also has a shorter,
+/// fully encrypted form (07 11 06 ...) with nothing readable in it.
+pub fn has_battery(d: &[u8]) -> bool { d.len() >= 9 && d[0] == 0x07 && d[1] == 0x19 && d[2] == 0x01 }
+
 fn level(n: u8) -> Option<u8> { (n <= 10).then_some(n * 10) }
 
 pub fn parse(d: &[u8]) -> Option<Advert> {
@@ -115,6 +119,9 @@ mod tests {
         let mut v = vec![0x10, 2, 0xAA, 0xBB]; v.extend(&p);
         assert_eq!(find(&v), Some(&p[..]));
         assert!(find(&[0x10, 9, 1]).is_none() && find(&[]).is_none());
+    }
+    #[test] fn short_form_is_not_battery() {
+        assert!(!has_battery(&[0x07, 0x11, 0x06, 1, 2, 3, 4, 5, 6, 7]) && has_battery(&pkt(0, 0, 0, 0)));
     }
     #[test] fn never_panics() {
         for n in 0..40usize { for b in 0..=255u8 { let mut v = vec![b; n]; if n > 2 { v[0] = 7; v[2] = 1; } let _ = parse(&v); let _ = find(&v); } }
